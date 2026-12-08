@@ -28,13 +28,16 @@ import ai_workspace
 import database as db
 import demo
 import gemini_client as gemini
+import icn10
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_ALIASES = {'/': '/index.html', '/workspace': '/index.html', '/workspace/': '/index.html',
                   '/account/preferences': '/preferences.html',
                   '/login': '/account.html', '/admin': '/admin.html', '/demo': '/index.html', '/demo/': '/index.html', '/about': '/about.html', '/about/': '/about.html'}
 INTRO_FILES = {'/about.html', '/about.css', '/about.js'}
-WORKSPACE_ASSETS = {'/style.css', '/app.js', '/workspace-ai.js', '/workspace-ai-mock.js'}
+WORKSPACE_ASSETS = {'/style.css', '/app.js', '/workspace-ai.js', '/workspace-ai-mock.js',
+                    '/icn10.css', '/icn10.js', '/icn10-scene.js', '/vendor/three-r160.min.js',
+                    '/vendor/THREE-LICENSE.txt'}
 STATIC_PATHS = {'/index.html'} | WORKSPACE_ASSETS | INTRO_FILES | {
     '/account.html', '/admin.html', '/account.css', '/account.js', '/admin.js', '/preferences.html', '/preferences.js'}
 RENDER_PUBLIC_PATHS = {'/demo', '/demo/'} | WORKSPACE_ASSETS | INTRO_FILES
@@ -237,7 +240,7 @@ class ShiftBridgeHandler(SimpleHTTPRequestHandler):
         try:
             if path == '/api/account/me':
                 return self.send_json({'username': self.subject, 'admin': bool(self.member['admin']),
-                                       'remaining': accounts.remaining(self.member)})
+                                       'remaining': None})
             if path == PREFERENCES_API:
                 user_id = self.member['id']
                 return self.send_json({'account_id': str(user_id), 'username': self.subject,
@@ -266,6 +269,9 @@ class ShiftBridgeHandler(SimpleHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         path = parsed_url.path
         query = urllib.parse.parse_qs(parsed_url.query)
+
+        if path == '/api/icn10/model':
+            return self.send_json(icn10.model(sample=query.get('sample') == ['1']))
 
         if path.startswith('/api/ai/console/'):
             url = ai_commands.console_redirect(path.removeprefix('/api/ai/console/'), self.member)
@@ -398,20 +404,11 @@ class ShiftBridgeHandler(SimpleHTTPRequestHandler):
             if preferences is None:
                 return self.send_json({'error': '로그인이 필요합니다.'}, 401)
             return self.send_json({'account_id': str(user_id), 'username': self.subject, **preferences})
-        if path == '/api/admin/whitelist':
-            user_id, enabled = body.get('user_id'), body.get('enabled')
-            if type(user_id) is not int or not 0 < user_id < 2**63 or type(enabled) is not bool:
-                return self.send_json({'error': '계정 ID와 화이트리스트 상태를 확인하세요.'}, 400)
-            if not accounts.whitelist(user_id, enabled, self.subject):
-                return self.send_json({'error': '회원 계정을 찾을 수 없습니다.'}, 404)
-            return self.send_json({'success': True})
         if not path.startswith('/api/'):
             return self.send_json({'error': '알 수 없는 API 경로입니다.'}, 404)
         with self.member_workspace(path):
             try:
                 self.route_post(body)
-            except accounts.QuotaExceeded:
-                self.send_json({'error': '오늘의 AI 생성 한도 3회를 모두 사용했습니다. 한국 시간 자정에 초기화됩니다.'}, 429)
             except accounts.SessionExpired:
                 self.send_json({'error': '로그인이 필요합니다.'}, 401)
             except ai_commands.ToolPermissionError:

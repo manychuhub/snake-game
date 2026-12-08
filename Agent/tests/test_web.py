@@ -173,6 +173,78 @@ class WebTests(unittest.TestCase):
             self.assertEqual(self.request('GET', path)[0], 303)
             self.assertEqual(self.response_headers['Location'], 'https://bmc.invalid/')
 
+    def test_icn10_model_is_private_and_projects_only_identified_locations(self):
+        database.add_work_log({'ticket_no': 'TT-HDD', 'device_id': 'RACK:LEGACY-12 SERVER:SRV-12',
+                               'incident_type': 'HDD password: synthetic-hidden-value',
+                               'follow_up': '토큰: synthetic-hidden-value',
+                               'status': '미완료', 'priority_tier': 'P1'})
+        database.add_work_log({'ticket_no': 'TT-AREA', 'device_id': 'F3 ZONE:C-P1',
+                               'incident_type': '전력 이상 징후', 'status': '대기'})
+        database.add_work_log({'ticket_no': 'TT-UNKNOWN', 'device_id': 'RACK:UNMAPPED',
+                               'status': '미완료'})
+        database.add_work_log({'ticket_no': 'TT-FIXED', 'device_id': 'D-03', 'status': '미완료'})
+        database.add_work_log({'ticket_no': 'TT-FIXED', 'device_id': 'D-03', 'status': '완료'})
+        with database.get_connection() as conn:
+            conn.execute('INSERT INTO dco_work_requests (id, kind, item_id, quantity, details) VALUES (?, ?, ?, ?, ?)',
+                         ('test-wipe', 'register_disk_wipe', 'SN-3D', 0, json.dumps({
+                             'target': {'rackId': 'B-12', 'serialNumber': 'SN-3D'},
+                         })))
+        path = '/api/icn10/model'
+        with patch.dict('os.environ', {'SHIFT_BRIDGE_ICN10_RACK_MAP_JSON': '{"LEGACY-12":"B-12"}'}):
+            self.assertEqual(self.request('GET', path, headers={'Cookie': ''})[0], 401)
+            self.assertEqual(self.request('HEAD', '/icn10.js')[0], 200)
+            self.assertIn('javascript', self.response_headers['Content-Type'])
+            self.assertEqual(self.request('HEAD', '/vendor/three-r160.min.js')[0], 200)
+            code, model = self.request('GET', path)
+        self.assertEqual((code, model['fictional']), (200, True))
+        self.assertEqual([floor['id'] for floor in model['floors']], ['F1', 'F2', 'F3', 'F4'])
+        self.assertEqual(model['unmappedCount'], 1)
+        by_ticket = {issue['context'].get('ticketId'): issue for issue in model['issues']}
+        hdd = by_ticket['TT-HDD']
+        self.assertEqual((hdd['floorId'], hdd['rackId'], hdd['category'], hdd['severity']),
+                         ('F2', 'B-12', 'disk', 'critical'))
+        self.assertEqual(hdd['context']['rackId'], 'LEGACY-12')
+        self.assertEqual(by_ticket['TT-AREA']['zoneId'], 'C-P1')
+        self.assertEqual(by_ticket['TT-FIXED']['severity'], 'normal')
+        self.assertNotIn('serverId', by_ticket['TT-FIXED']['context'])
+        self.assertEqual((by_ticket[None]['category'], by_ticket[None]['context']['serialNumber']), ('media', 'SN-3D'))
+        self.assertNotIn('synthetic-hidden-value', json.dumps(model))
+
+        accounts.create_user('viewer-other', 'synthetic-viewer-password')
+        member = {'Cookie': 'shift_session=' + accounts.login('viewer-other', 'synthetic-viewer-password')}
+        self.assertEqual(self.request('GET', path, headers=member)[1]['issues'], [])
+        sample = self.request('GET', path + '?sample=1', headers=member)[1]
+        self.assertTrue(sample['sample'])
+        self.assertIn('B-12', [issue['rackId'] for issue in sample['issues']])
+        self.assertNotIn('TT-HDD', json.dumps(sample))
+
+    def test_icn10_ai_focus_locates_issues_and_preserves_the_ticket_approval_contract(self):
+        ticket = 'TT-3D-FAULT'
+        record_id = database.add_work_log({'ticket_no': ticket, 'device_id': 'RACK:B-12 SERVER:SRV-MAPPED',
+                                          'incident_type': '스위치 포트 장애', 'status': '미완료', 'priority_tier': 'P1'})
+        path = '/api/ai/command'
+        with patch.object(gemini_client, 'generate_text') as model:
+            for message in ('ICN10 2층 B-12 랙 보여줘', '현재 장애 난 서버 위치 3D에서 찾아줘'):
+                code, result = self.request('POST', path, {'message': message, 'context': {}})
+                self.assertEqual((code, result['type']), (200, 'action_executed'))
+                action = result['action']
+                self.assertEqual((action['name'], action['floorId'], action['rackId'], action['serverId']),
+                                 ('focus_icn10_model', 'F2', 'B-12', 'SRV-MAPPED'))
+                self.assertEqual(result['auditLog']['targetId'], 'SRV-MAPPED')
+            for invalid in ('ICN10 3층 B-12 랙 보여줘', 'ICN10 8층 B-12 랙 보여줘'):
+                self.assertEqual(self.request('POST', path, {'message': invalid, 'context': {}})[1]['type'], 'answer')
+            model.assert_not_called()
+        context = {'view': 'icn10', 'floorId': 'F2', 'rackId': 'B-12', 'serverId': 'SRV-MAPPED', 'ticketId': ticket}
+        code, pending = self.request('POST', path, {'message': '이 티켓을 완료로 변경해 줘', 'context': context})
+        self.assertEqual((code, pending['type']), (200, 'pending_confirmation'))
+        self.assertEqual(pending['target']['ticketId'], ticket)
+        self.assertEqual(database.get_work_log_by_id(record_id)['status'], '미완료')
+        code, result = self.request('POST', '/api/ai/confirm', {'confirmationId': pending['confirmationId'], 'approved': True})
+        self.assertEqual((code, result['status']), (200, 'executed'))
+        updated = self.request('GET', '/api/icn10/model')[1]['issues']
+        self.assertEqual([issue['severity'] for issue in updated], ['normal'])
+        self.assertIn('다음 교대 인계', database.get_work_log_by_id(record_id)['follow_up'])
+
     def test_workspace_ai_filters_and_delivers_only_to_the_assigned_account(self):
         accounts.create_user('night-owner', 'synthetic-owner-password')
         cookie = 'shift_session=' + accounts.login('night-owner', 'synthetic-owner-password')
@@ -327,7 +399,7 @@ class WebTests(unittest.TestCase):
             self.assertEqual([row['ticket_no'] for row in generate.call_args.args[0]], ['current-done', 'prior-open'])
 
 
-    def test_signup_role_isolation_and_generation_quota(self):
+    def test_signup_role_isolation_and_generation_without_daily_limit(self):
         member = {'username': 'visitor', 'password': 'visitor-password', 'admin': True}
         guest = {'Cookie': ''}
         self.assertEqual(self.request('POST', '/api/account/signup', member, guest)[0], 201)
@@ -348,25 +420,18 @@ class WebTests(unittest.TestCase):
               patch.object(gemini_client.bridge_opener, 'open', return_value=response) as upstream,
               patch.object(gemini_client, 'translate_handover_report',
                            side_effect=lambda *_: gemini_client.call_gemini_raw({}) and {'translated_text': 'fixture'})):
-            for _ in range(3):
+            for _ in range(5):
                 self.assertEqual(self.request('POST', '/api/translate', payload, visitor)[0], 200)
-            self.assertEqual(self.request('POST', '/api/translate', payload, visitor)[0], 429)
-            self.assertEqual(upstream.call_count, 3)
-            self.assertEqual(self.request('GET', '/api/account/me', headers=visitor)[1]['remaining'], 0)
-            users = self.request('GET', '/api/admin/members')[1]['users']
-            user_id = users[0]['id']
-            for enabled, expected in [(True, 200), (False, 429)]:
-                self.assertEqual(self.request('POST', '/api/admin/whitelist',
-                                              {'user_id': user_id, 'enabled': enabled})[0], 200)
-                self.assertEqual(self.request('POST', '/api/translate', payload, visitor)[0], expected)
+            self.assertEqual(upstream.call_count, 5)
+            self.assertIsNone(self.request('GET', '/api/account/me', headers=visitor)[1]['remaining'])
+            self.assertEqual(self.request('GET', '/api/admin/members')[1]['users'][0]['username'], 'visitor')
         self.assertEqual(self.request('GET', '/api/admin/login')[1]['events'][0]['result'], 'success')
         visitor_logins = self.request('GET', '/api/admin/login?q=VISIT')[1]['events']
         self.assertEqual([(event['username'], event['result']) for event in visitor_logins],
                          [('visitor', 'success'), ('visitor', 'failed')])
-        self.assertEqual(self.request('GET', '/api/admin/ai')[1]['events'][0]['result'], 'limited')
-        self.assertEqual(self.request('GET', '/api/admin/feature')[1]['events'][0]['result'], '429')
-        with patch.object(accounts, 'today', return_value='2099-01-01'):
-            self.assertEqual(self.request('GET', '/api/account/me', headers=visitor)[1]['remaining'], 3)
+        generated = self.request('GET', '/api/admin/ai?q=visitor')[1]['events']
+        self.assertEqual([event['result'] for event in generated], ['success'] * 5)
+        self.assertEqual(self.request('GET', '/api/admin/feature')[1]['events'][0]['result'], '200')
         self.assertEqual(self.request('POST', '/api/account/logout', {}, visitor)[0], 200)
         self.assertEqual(self.request('GET', '/api/account/me', headers=visitor)[0], 401)
 

@@ -18,7 +18,6 @@ function requestApi(path, options) {
     if (!demoMode) {
         return fetch(path, options).then(response => {
             if (response.status === 401) location.replace("/login");
-            if (options?.method === "POST") refreshAccount().catch(() => {});
             return response;
         });
     }
@@ -42,8 +41,6 @@ async function refreshAccount() {
         field.value = account.username;
         field.readOnly = true;
     }
-    document.getElementById("aiQuota").textContent = account.remaining === null
-        ? "AI 생성 한도 면제" : `오늘 AI 생성 ${account.remaining}/3회 남음`;
     document.getElementById("adminLink").hidden = !account.admin;
     document.getElementById("preferencesLink").hidden = false;
     document.getElementById("engineButton").hidden = !account.admin;
@@ -124,6 +121,7 @@ function switchTab(tabId, btnElement) {
         globalThis.workspaceAi?.refreshActivity();
     }
     if (tabId === "tab-docs") loadTechnicalDocs();
+    globalThis.icn10Viewer?.setVisible(tabId === "tab-icn10");
 }
 
 // =============================================================================

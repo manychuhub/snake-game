@@ -23,6 +23,7 @@ jobs:
           PYTHONPATH=Agent python -m unittest discover -s Agent/tests -v
           BRIDGE_DATA_DIR=$(mktemp -d) PYTHONPATH=BridgeCLI python -m unittest discover -s BridgeCLI/tests -v
           node --check Agent/static/app.js
+          node --test Agent/tests/test_icn10_scene.mjs
           docker build -t shift-bridge-test .
       - name: Verify Render CA files after dropping privileges
         run: |

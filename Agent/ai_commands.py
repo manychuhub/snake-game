@@ -13,17 +13,18 @@ from ai_workspace import redact
 import database as db
 import dco_tools as dco
 import gemini_client as gemini
+import icn10
 
 
 TARGET_FIELDS = ('rackId', 'serverId', 'serialNumber', 'ticketId')
-CONTEXT_FIELDS = (*TARGET_FIELDS, 'view', 'shiftType')
+CONTEXT_FIELDS = (*TARGET_FIELDS, 'view', 'shiftType', 'floorId')
 WORK_STATUSES = ('완료', '미완료', '추가점검', '대기')
 STATUS_COMMAND = 'update_work_log_status'
 CREATE_LOG = 'create_work_log'
 NOTE_COMMAND = 'append_handover_note'
 DISPOSAL_COMMAND = 'queue_media_disposal'
 AUDIT_COMMANDS = (STATUS_COMMAND, CREATE_LOG, NOTE_COMMAND, DISPOSAL_COMMAND,
-                  *dco.READ_TOOLS, *dco.APPROVAL_TOOLS, 'launch_bmc_console')
+                  *dco.READ_TOOLS, *dco.APPROVAL_TOOLS, 'launch_bmc_console', icn10.FOCUS)
 CONFIRMATION_SECONDS = 15 * 60
 PROMPT = """
 당신은 SHIFT BRIDGE DCO 업무 어시스턴트입니다. message는 요청, context는 화면 정보,
@@ -325,6 +326,14 @@ def command(body, member):
         return propose_work_log(message, rest[0], context, member) if rest else answer('/기록 뒤에 업무 원문을 입력해 주세요.')
     if response := workspace_command(message, context, member):
         return response
+    if focus := icn10.focus_request(message, context):
+        reply, action = focus
+        if action is None:
+            return answer(reply)
+        target_id = action.get('serverId') or action['rackId'] or action['floorId'] or 'ICN10'
+        with db.get_connection() as conn:
+            event = audit(conn, member, icn10.FOCUS, target_id, 'executed', message)
+        return {'type': 'action_executed', 'reply': reply, 'action': action, 'auditLog': event}
 
     payload = {'message': message, 'context': context, 'sources': sources_for(message, context)}
     raw_plan = gemini.generate_text(PROMPT, json.dumps(payload, ensure_ascii=False), json_mode=True)

@@ -12,14 +12,9 @@ import time
 
 import database as db
 
-DAILY_LIMIT = 3
 KST = timezone(timedelta(hours=9))
 SESSION_SECONDS = 12 * 60 * 60
 PREFERENCE_LIMITS = {'default_location': 120, 'place_type': 80}
-
-
-class QuotaExceeded(Exception):
-    pass
 
 
 class SessionExpired(Exception):
@@ -309,32 +304,15 @@ def feature_event(username, feature, status):
         add_event(conn, username, 'feature', feature, str(status))
 
 
-def ai_count(conn, username, day):
-    return conn.execute(
-        "SELECT count(*) FROM web_events WHERE username=? AND category='ai' AND day=? AND result!='limited'",
-        (username, day)).fetchone()[0]
-
-
-def remaining(user):
-    if user['admin'] or user['whitelisted']:
-        return None
-    with db.get_connection(db.DB_PATH) as conn:
-        return max(0, DAILY_LIMIT - ai_count(conn, user['username'], today()))
-
-
 @contextmanager
 def track_generation(user, feature):
     username = user['username']
     with db.get_connection(db.DB_PATH) as conn:
         db.lock_accounts(conn)
-        current = conn.execute('SELECT admin,whitelisted FROM web_users WHERE id=? AND retired=0', (user['id'],)).fetchone()
+        current = conn.execute('SELECT 1 FROM web_users WHERE id=? AND retired=0', (user['id'],)).fetchone()
         if current is None:
             raise SessionExpired
-        day = today()
-        limited = not (current['admin'] or current['whitelisted']) and ai_count(conn, username, day) >= DAILY_LIMIT
-        event_id = add_event(conn, username, 'ai', feature, 'limited' if limited else 'started', day)
-    if limited:
-        raise QuotaExceeded
+        event_id = add_event(conn, username, 'ai', feature, 'started')
     result = 'failed'
     try:
         yield
@@ -364,14 +342,6 @@ def members(query, before):
             'SELECT id,username,whitelisted FROM web_users WHERE admin=0 AND retired=0 AND id<? '
             f'AND {substring}(username,?)>0 ORDER BY id DESC LIMIT 101', (before, query)).fetchall()
         return {'users': [dict(row) for row in rows[:100]], 'next': rows[99]['id'] if len(rows) > 100 else None}
-
-
-def whitelist(user_id, enabled, actor):
-    with db.get_connection(db.DB_PATH) as conn:
-        cursor = conn.execute('UPDATE web_users SET whitelisted=? WHERE id=? AND admin=0 AND retired=0', (enabled, user_id))
-        if cursor.rowcount:
-            add_event(conn, actor, 'feature', '화이트리스트 ' + ('추가' if enabled else '해제'), f'계정 #{user_id}')
-        return bool(cursor.rowcount)
 
 
 if __name__ == '__main__':

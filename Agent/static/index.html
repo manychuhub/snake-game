@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="/icn10.css">
     <title>SHIFT BRIDGE - AWS DCO AI 인수인계 시스템</title>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -53,6 +54,9 @@
             <button class="nav-tab" aria-controls="tab-agent" onclick="switchTab('tab-agent', this)">
                 <i class="fa-solid fa-robot" aria-hidden="true"></i> Ops 에이전트
             </button>
+            <button class="nav-tab" id="icn10Nav" aria-controls="tab-icn10" onclick="switchTab('tab-icn10', this)">
+                <i class="fa-solid fa-cubes-stacked" aria-hidden="true"></i> ICN10 3D
+            </button>
             <button class="nav-tab" aria-controls="tab-improvements" onclick="switchTab('tab-improvements', this)">
                 <i class="fa-solid fa-lightbulb" aria-hidden="true"></i> 공정 개선 제안
             </button>
@@ -67,7 +71,6 @@
                     <i class="fa-solid fa-user-shield" aria-hidden="true"></i>
                     <span id="activeOperatorName">김당직 (야간조)</span>
                 </div>
-                <span id="aiQuota" aria-live="polite"></span>
                 <a id="adminLink" class="demo-login" href="/admin" hidden>관리자 대시보드</a>
                 <a id="preferencesLink" class="demo-login" href="/account/preferences" hidden>계정 설정</a>
                 <button id="logoutButton" type="button" class="btn-api-key" hidden>로그아웃</button>
@@ -695,6 +698,76 @@
         <!-- ============================================================== -->
         <!-- 탭 10: 업무 효율 개선 제안 (6대 분야 실기록 근거) -->
         <!-- ============================================================== -->
+        <section id="tab-icn10" class="tab-pane" aria-labelledby="icn10Title">
+            <div class="icn10-heading">
+                <div>
+                    <h2 id="icn10Title">ICN10 층별 3D</h2>
+                    <p>건물 구조와 좌표를 가상으로 구성했습니다. 현장 위치와 작업 동선은 운영 도면에서 확인하세요.</p>
+                </div>
+                <span id="icn10DataMode" class="icn10-mode">워크스페이스 기록</span>
+            </div>
+            <div class="icn10-layout">
+                <div class="icn10-view">
+                    <div class="icn10-toolbar">
+                        <div id="icn10Floors" class="icn10-floors" role="group" aria-label="층 선택"></div>
+                        <div class="icn10-view-options">
+                            <label><input type="checkbox" id="icn10Solo" disabled> 층 단독</label>
+                            <label><input type="checkbox" id="icn10Exploded"> 층간 분리</label>
+                            <label class="icn10-opacity">불투명도
+                                <input type="range" id="icn10Opacity" min="15" max="100" value="65">
+                            </label>
+                        </div>
+                    </div>
+                    <div id="icn10Stage" class="icn10-stage">
+                        <canvas id="icn10Canvas" aria-label="ICN10 가상 건물 3D. 방향키로 회전하고 더하기와 빼기로 확대·축소합니다." tabindex="0"></canvas>
+                        <div id="icn10Pins" class="icn10-pins"></div>
+                        <div class="icn10-camera" role="group" aria-label="카메라">
+                            <button type="button" id="icn10ZoomIn" aria-label="확대">+</button>
+                            <button type="button" id="icn10ZoomOut" aria-label="축소">−</button>
+                            <button type="button" id="icn10Reset" aria-label="카메라 초기화">↺</button>
+                        </div>
+                        <div class="icn10-legend" aria-label="상태 범례">
+                            <span data-severity="critical">긴급·장애</span>
+                            <span data-severity="warning">주의·점검</span>
+                            <span data-severity="normal">완료·정상</span>
+                            <span data-severity="neutral">기록 없음</span>
+                        </div>
+                    </div>
+                    <div class="icn10-caption">
+                        <span id="icn10Status" role="status">층별 모델을 준비하고 있습니다.</span>
+                        <button type="button" id="icn10Refresh" class="btn-sample">기록 새로고침</button>
+                    </div>
+                </div>
+                <aside class="icn10-sidebar" aria-label="가상 모델 위치와 업무 기록">
+                    <section class="icn10-card">
+                        <div class="icn10-card-head">
+                            <h3 id="icn10Selection">문제 위치</h3>
+                            <label><span class="icn10-visually-hidden">랙으로 이동</span>
+                                <select id="icn10Racks" class="input-select"><option value="">랙으로 이동</option></select>
+                            </label>
+                        </div>
+                        <p id="icn10Summary" class="icn10-summary">랙이나 문제 핀을 선택하면 연결된 기록을 볼 수 있습니다.</p>
+                        <div id="icn10Zones" class="icn10-zones" aria-label="층의 구역"></div>
+                        <ul id="icn10Issues" class="icn10-issues" aria-label="연결된 업무 기록"></ul>
+                        <dl id="icn10IssueDetail" class="icn10-detail"></dl>
+                        <p id="icn10Handover" class="icn10-handover" hidden></p>
+                    </section>
+                    <section class="icn10-card">
+                        <div class="icn10-card-head">
+                            <h3>위치 컨텍스트 AI</h3>
+                            <button type="button" id="icn10AddNote" class="btn-sample" disabled>인계 노트</button>
+                        </div>
+                        <div id="icn10ChatLog" class="chat-container icn10-chat" role="log" aria-label="선택한 위치의 AI 대화"></div>
+                        <form id="icn10ChatForm" class="icn10-chat-form">
+                            <input id="icn10ChatInput" class="input-text" aria-label="선택한 위치의 AI 메시지"
+                                   maxlength="4000" placeholder="선택한 위치에 대해 질문…" required>
+                            <button class="btn-primary" type="submit">전송</button>
+                        </form>
+                    </section>
+                </aside>
+            </div>
+        </section>
+
         <section id="tab-improvements" class="tab-pane">
             <div class="panel">
                 <div class="panel-header flex-between">
@@ -787,5 +860,6 @@
     <script src="/app.js"></script>
     <script src="/workspace-ai-mock.js"></script>
     <script src="/workspace-ai.js"></script>
+    <script type="module" src="/icn10.js"></script>
 </body>
 </html>

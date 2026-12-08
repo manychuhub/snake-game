@@ -12,6 +12,7 @@ import sys
 import json
 import time
 import urllib.request
+from http.client import HTTPException
 from urllib.error import HTTPError
 from contextlib import nullcontext
 from contextvars import ContextVar
@@ -47,11 +48,34 @@ def get_bridge_health():
     return {}
 
 
-def call_gemini_raw(payload):
+BRIDGE_HTTP_ERRORS = {
+    401: "BridgeCLI 내부 인증에 실패했습니다. 실행 중인 서버를 종료한 뒤 Start.bat을 다시 실행하세요.",
+    429: "BridgeCLI 요청 대기열이 가득 찼습니다. 잠시 후 다시 시도하세요.",
+    503: "BridgeCLI를 사용할 수 없습니다. 서버의 실행 및 인증 설정을 확인하세요.",
+}
+
+
+def bridge_http_error(error):
+    fallback = "BridgeCLI 또는 Gemini 요청에 실패했습니다."
+    if error.code != 502:
+        return BRIDGE_HTTP_ERRORS.get(error.code, fallback)
+    try:
+        detail = json.loads(error.read(4096))["detail"]
+    except (HTTPException, OSError, ValueError, KeyError, TypeError, RecursionError):
+        return fallback
+    if isinstance(detail, dict) and detail.get("source") == "gemini":
+        message = detail.get("message")
+        if isinstance(message, str) and 0 < len(message) <= 300 and message.isprintable():
+            return message
+    return fallback
+
+
+def call_gemini_raw(payload, *, classify=False):
     if not os.environ.get("SHIFT_BRIDGE_ENGINE_URL") or not os.environ.get("HYBRID_API_AUTH_TOKEN"):
         raise BridgeError("BridgeCLI 연결 설정을 확인하세요.")
+    path = "/v1/web/generate?classify=true" if classify else "/v1/web/generate"
     request = urllib.request.Request(
-        os.environ["SHIFT_BRIDGE_ENGINE_URL"] + "/v1/web/generate",
+        os.environ["SHIFT_BRIDGE_ENGINE_URL"] + path,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -63,8 +87,9 @@ def call_gemini_raw(payload):
             return bridge_opener.open(request, timeout=120)
     except HTTPError as error:
         with error:
-            message = "AI 요청이 많습니다. 잠시 후 다시 시도하세요." if error.code == 429 else "BridgeCLI 또는 Gemini 요청에 실패했습니다."
-        raise BridgeError(message) from None
+            raise BridgeError(bridge_http_error(error)) from None
+    except TimeoutError:
+        raise BridgeError("BridgeCLI 응답 시간이 초과되었습니다. 잠시 후 다시 시도하세요.") from None
     except OSError:
         raise BridgeError("BridgeCLI에 연결할 수 없습니다.") from None
 
@@ -80,8 +105,10 @@ def test_gemini_connection():
         with call_gemini_raw(payload) as response:
             data = json.load(response)
         reply = data["candidates"][0]["content"]["parts"][0]["text"]
-    except (BridgeError, ValueError, KeyError, IndexError):
-        return {"success": False, "error": "BridgeCLI / Gemini 연결을 확인하세요."}
+    except BridgeError as error:
+        return {"success": False, "error": str(error)}
+    except (ValueError, KeyError, IndexError, TypeError):
+        return {"success": False, "error": "Gemini 연결 테스트 응답 형식이 올바르지 않습니다."}
     return {
         "success": True,
         "latency_ms": round((time.monotonic() - started) * 1000),
@@ -90,7 +117,7 @@ def test_gemini_connection():
         "message": "BridgeCLI / Gemini 연결 성공",
     }
 
-def generate_text(system_instruction, user_content, temperature=0.2, json_mode=False):
+def generate_text(system_instruction, user_content, temperature=0.2, json_mode=False, *, classify=False):
     """단일 텍스트/JSON 생성 헬퍼"""
     payload = {
         "contents": [{"parts": [{"text": user_content}]}],
@@ -104,10 +131,12 @@ def generate_text(system_instruction, user_content, temperature=0.2, json_mode=F
         payload["generationConfig"]["responseMimeType"] = "application/json"
         
     try:
-        with call_gemini_raw(payload) as response:
+        with call_gemini_raw(payload, classify=classify) as response:
             data = json.load(response)
         candidates = data.get("candidates", [])
         if candidates:
+            if classify and candidates[0].get("finishReason") in {"MAX_TOKENS", "CONTINUATION"}:
+                raise BridgeError("Gemini 업무 분석 응답이 길이 제한에서 중단됐습니다. 업무 원문을 나눠서 분석해 주세요.")
             parts = candidates[0].get("content", {}).get("parts", [])
             if parts:
                 text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
@@ -153,9 +182,11 @@ CLASSIFY_PROMPT = """
 
 def classify_raw_work_log(raw_text):
     """자유 형식 업무 텍스트를 11개 정형 필드로 분류"""
-    raw_response = generate_text(CLASSIFY_PROMPT, raw_text, temperature=0.1, json_mode=True)
+    raw_response = generate_text(CLASSIFY_PROMPT, raw_text, temperature=0.1, json_mode=True, classify=True)
     try:
         data = json.loads(raw_response)
+        if not isinstance(data, dict):
+            raise ValueError
         data['raw_text'] = raw_text
         alerts = data.get('missing_alerts')
         data['missing_alerts'] = [
@@ -163,23 +194,9 @@ def classify_raw_work_log(raw_text):
             if isinstance(alert, dict) and all(isinstance(alert.get(key), str) for key in ('field', 'issue', 'question'))
         ] if isinstance(alerts, list) else []
         return data
-    except Exception:
-        # JSON 파싱 실패 시 안전한 기본값
-        return {
-            "raw_text": raw_text,
-            "execution_time": "미확인",
-            "operator": "미확인",
-            "device_id": "미확인",
-            "ticket_no": "미확인",
-            "incident_type": "기타",
-            "cause": "미확인",
-            "action_taken": raw_text,
-            "result": "미확인",
-            "status": "미완료",
-            "follow_up": "미확인",
-            "remarks": "미확인",
-            "missing_alerts": []
-        }
+    except (TypeError, ValueError):
+        raise BridgeError("Gemini 업무 분석 결과를 읽을 수 없습니다. 잠시 후 다시 시도하세요.") from None
+
 
 # ==============================================================================
 # 2. 근무 종합 인수인계 보고서 자동 생성 (8개 섹션)

@@ -3,6 +3,11 @@ from config import KEY, MODEL, EMBED_MODEL, TIMEOUT
 BASE='https://generativelanguage.googleapis.com/v1beta'
 class GeminiError(Exception): pass
 
+
+class GeminiUnavailable(GeminiError):
+    pass
+
+
 def network_error(exc, path):
     # Never include raw exception strings, headers, or secrets in responses.
     stage = '모델 목록 조회' if path.startswith('/models?') else ('임베딩' if ':embedContent' in path else 'AI 응답 생성')
@@ -38,8 +43,18 @@ class Gemini:
                 r=await c.request(method,BASE+path,headers={'x-goog-api-key':self.key},json=body)
         except httpx.HTTPError as e: raise GeminiError(network_error(e,path)) from None
         if r.status_code>=300:
-            hints={400:'요청 또는 모델 설정 확인',401:'API 키 확인',403:'API 키 권한 및 프로젝트 확인',404:'모델 지원 여부 확인',429:'할당량 또는 결제 설정 확인',503:'Google 서비스 일시 오류'}
-            raise GeminiError(f'Google API HTTP {r.status_code}: '+hints.get(r.status_code,'서비스 오류'))
+            hints = {
+                400: '요청 또는 모델 설정 확인',
+                401: 'API 키 확인',
+                402: '선불 크레딧이 소진되었습니다. Google AI Studio의 결제를 확인하세요.',
+                403: 'API 키 권한 및 프로젝트 확인',
+                404: '모델 지원 여부 확인',
+                429: '프로젝트 사용 한도에 도달했습니다. Google AI Studio의 사용량 및 한도를 확인하세요.',
+                503: 'Gemini 서비스가 일시적으로 혼잡합니다. 잠시 후 다시 시도하세요.',
+                504: 'Gemini 서버 응답 시간이 초과되었습니다.',
+            }
+            error = GeminiUnavailable if r.status_code == 503 else GeminiError
+            raise error(f'Google API HTTP {r.status_code}: ' + hints.get(r.status_code, '서비스 오류'))
         try: return r.json()
         except ValueError: raise GeminiError('Google API 응답 형식 오류') from None
     async def models(self):
@@ -49,7 +64,7 @@ class Gemini:
             out.extend(data.get('models',[])); page=data.get('nextPageToken','')
             if not page: break
         return out
-    async def choose(self,embedding=False):
+    async def choose(self, embedding=False, *, prefer_lite=False):
         attr='embed_model' if embedding else 'model'
         value=getattr(self,attr)
         if not value:
@@ -58,9 +73,15 @@ class Gemini:
             if embedding: candidates=[n for n in names if 'embedding' in n and 'experimental' not in n]
             else: candidates=[n for n in names if n.startswith('gemini-') and 'flash' in n and not any(x in n for x in ('image','audio','tts','live','preview','exp','robot','thinking'))]
             if not candidates: raise GeminiError('사용 가능한 모델을 자동 선택하지 못했습니다. .env에 모델을 지정하세요.')
-            def score(n):
-                m=re.search(r'(\d+)(?:\.(\d+))?',n); return (int(m[1]),int(m[2] or 0),'lite' not in n) if m else (0,0,False)
-            value=max(candidates,key=score); setattr(self,attr,value)
+            def score(name):
+                version = re.search(r'(\d+)(?:\.(\d+))?', name)
+                if not version:
+                    return False, 0, 0, False
+                lite = prefer_lite and not embedding and name.endswith('-flash-lite')
+                return lite, int(version[1]), int(version[2] or 0), 'lite' not in name
+
+            value = max(candidates, key=score)
+            setattr(self, attr, value)
         if not re.fullmatch(r'[A-Za-z0-9_.-]+',value): raise GeminiError('모델 이름 형식 오류')
         return value
     async def generate(self,prompt,system,structured=False,contents=None,tools=None):

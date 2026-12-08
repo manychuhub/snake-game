@@ -66,7 +66,7 @@ async function load(append = false) {
         cursor = null;
         rows.replaceChildren();
         columns.replaceChildren();
-        const headings = isMembers ? ["아이디", "화이트리스트", "관리"] : ["한국 시간", "아이디", "기능", "결과"];
+        const headings = isMembers ? ["아이디"] : ["한국 시간", "아이디", "기능", "결과"];
         for (const heading of headings) cell(columns, "th", heading).scope = "col";
     }
     more.hidden = true;
@@ -81,26 +81,6 @@ async function load(append = false) {
             const row = document.createElement("tr");
             if (isMembers) {
                 cell(row, "td", entry.username);
-                cell(row, "td", entry.whitelisted ? "한도 면제" : "일일 3회");
-                const button = document.createElement("button");
-                button.textContent = entry.whitelisted ? "해제" : "추가";
-                button.setAttribute("aria-label", `${entry.username} 화이트리스트 ${button.textContent}`);
-                button.addEventListener("click", async () => {
-                    const memberQuery = selectedQuery;
-                    button.disabled = true;
-                    try {
-                        await api("/api/admin/whitelist", {
-                            method: "POST",
-                            headers: {"Content-Type": "application/json"},
-                            body: JSON.stringify({user_id: entry.id, enabled: !entry.whitelisted})
-                        });
-                        if (category === "members" && selectedQuery === memberQuery) await load();
-                    } catch (error) {
-                        if (rows.contains(row)) message.textContent = error.message;
-                        button.disabled = false;
-                    }
-                });
-                cell(row, "td", "").append(button);
             } else {
                 cell(row, "td", dateFormat.format(new Date(entry.created_at.replace(" ", "T") + "Z")));
                 cell(row, "td", entry.username || "미입력");

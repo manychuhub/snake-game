@@ -67,6 +67,22 @@ globalThis.createWorkspaceAiMock = function () {
 
     function command({message, context}) {
         const phrase = message.trim().replace(/[ .!]+$/, "");
+        if (/(?:ICN\s*10|3D)/i.test(phrase) && /보여|찾아|위치|열어|이동|포커스|확대/.test(phrase)) {
+            const rack = phrase.match(/\b([A-D])[- ]?(\d{1,2})(?![A-Z0-9-])/i);
+            const floor = phrase.match(/([1-4])\s*층/);
+            const problem = /장애|문제|이상\s*징후/.test(phrase);
+            if (problem && !rack && !floor) {
+                const row = rows.find(item => ["TT-DEMO-021", "TT-DEMO-023"].includes(item.ticket_no)
+                    && item.status !== "완료");
+                if (!row) return answer("가상 모델에 연결된 미해결 장애 기록이 없습니다.");
+                const first = row.ticket_no === "TT-DEMO-021";
+                return action("focus_icn10_model", "가상 장애 기록의 위치를 표시합니다.",
+                    {floorId: first ? "F2" : "F3", rackId: first ? "B-12" : "C-04", issueId: first ? "sample:1" : "sample:2"});
+            }
+            const rackId = rack ? rack[1].toUpperCase() + "-" + rack[2].padStart(2, "0") : null;
+            return action("focus_icn10_model", "가상 모델에서 지정 위치를 표시합니다.",
+                {rackId, floorId: floor ? "F" + floor[1] : context.floorId || null});
+        }
         if (/^야간 장애 티켓(?: |$)/.test(phrase)) {
             return action("filter_work_logs", "가상 야간 장애 티켓을 표시합니다.", {filter: "night_incidents"});
         }

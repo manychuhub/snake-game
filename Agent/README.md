@@ -6,7 +6,7 @@
 
 ```text
 명령/질의 엔드포인트: POST /api/ai/command
-  요청: { "message": string, "context": { "view"?: string, "rackId"?: string, "serverId"?: string, "serialNumber"?: string, "ticketId"?: string, "shiftType"?: string } }
+  요청: { "message": string, "context": { "view"?: string, "rackId"?: string, "serverId"?: string, "serialNumber"?: string, "ticketId"?: string, "shiftType"?: string, "floorId"?: string } }
   응답(일반 질의/즉시 실행): { "type": "answer" | "action_executed", "reply": string, "action"?: object, "auditLog"?: { "timestamp": string, "actor": string, "command": string, "targetId"?: string, "result": string } }
   응답(2단계 승인 필요): { "type": "pending_confirmation", "confirmationId": string, "summary": string, "target": { "rackId"?: string, "serverId"?: string, "serialNumber"?: string, "ticketId"?: string }, "changes": object, "reply": string }
 승인 확정/취소 엔드포인트: POST /api/ai/confirm
@@ -16,7 +16,7 @@
 
 웹 계정으로 로그인한 뒤 같은 사이트에서 `Content-Type: application/json`으로 호출합니다.
 
-`POST /api/ai/command`에는 `message` 문자열과 `context` 객체를 보냅니다. `context`에는 `view`, `rackId`, `serverId`, `serialNumber`, `ticketId`, `shiftType` 문자열을 필요한 경우에만 넣습니다. 화면 정보가 없으면 `{}`를 보냅니다.
+`POST /api/ai/command`에는 `message` 문자열과 `context` 객체를 보냅니다. `context`에는 `view`, `rackId`, `serverId`, `serialNumber`, `ticketId`, `shiftType`과 3D 뷰용 `floorId`를 선택적 문자열로 넣습니다. 화면 정보가 없으면 `{}`를 보냅니다.
 
 | 요청 예시 | 응답 |
 | --- | --- |
@@ -65,3 +65,16 @@
 `SHIFT_BRIDGE_DCO_PORT_SCRIPT`는 관리자가 설치한 읽기 전용 Python 스크립트의 절대 경로입니다. Agent는 `rackId`, `switchId`, `portId`를 순서대로 전달하며 자식 프로세스에 앱 자격 증명을 전달하지 않습니다. 스크립트는 8초 안에 표준 출력으로 `{"link":"up"}`과 같은 JSON 한 건을 반환합니다. 스위치 전체 요청의 세 번째 인수는 `--all`이고 응답 예시는 `{"ports":{"9":"up","10":"down"}}`입니다. 콘솔 주소에는 인증 정보, 쿼리와 프래그먼트가 없는 HTTPS URL을 설정합니다.
 
 PostgreSQL 환경에서는 [마이그레이션 디렉터리](../supabase/migrations)의 파일을 순서대로 적용한 뒤 앱을 시작합니다. AI 승인과 DCO 작업 테이블은 [DCO 도구 마이그레이션](../supabase/migrations/20261123000500_dco_ai_tools.sql)에 포함됩니다.
+
+## ICN10 가상 3D 뷰어
+
+`/workspace`의 **ICN10 3D**에서 1~4층 전체, 선택층 강조, 단독 보기와 층간 분리를 사용할 수 있습니다. 마우스로 드래그하거나 캔버스의 방향키로 회전합니다. 랙 드롭다운, 상태 목록 및 챗봇은 브라우저가 WebGL을 사용할 수 없는 경우에도 열 수 있습니다.
+
+- 가상 좌표, 공간 명칭과 랙 배치는 [icn10.py](icn10.py)에 있습니다. [icn10-scene.js](static/icn10-scene.js)는 Three.js로 박스, 윤곽선, 발광 핀을 생성합니다. 외부 모델 파일과 CDN 호출 없이 로컬 에셋으로 그립니다. [Three.js r160 라이선스](static/vendor/THREE-LICENSE.txt)
+- 로그인 후 `GET /api/icn10/model`로 현재 워크스페이스에서 가상 좌표와 연결된 업무 기록을 가져옵니다. `RACK:B-12 SERVER:SRV-12` 또는 `F3 ZONE:C-P1`처럼 랙이나 구역을 명시할 수 있습니다. 가상 ID와 다른 업무 랙 ID를 연결하려면 `SHIFT_BRIDGE_ICN10_RACK_MAP_JSON`에 `{"LEGACY-12":"B-12"}` 형식의 가상 매핑을 설정합니다. 연결할 위치가 없는 미해결 기록은 개수로 표시합니다.
+- **ICN10 2층 B-12 랙 보여줘**와 **현재 장애 난 서버 위치 3D에서 찾아줘**는 기존 명령 API의 `focus_icn10_model` 도구로 이동합니다. 랙·서버 선택은 기존 2단계 승인 및 감사 흐름에 층·랙·서버·티켓 컨텍스트를 전달합니다. **모의 실행**에서는 가상 업무 기록으로 이 흐름을 체험합니다.
+
+```sh
+PYTHONPATH=Agent python -m unittest discover -s Agent/tests -v
+node --test Agent/tests/test_icn10_scene.mjs
+```

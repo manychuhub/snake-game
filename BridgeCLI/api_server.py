@@ -1,11 +1,13 @@
+import logging
 import asyncio, secrets, json, base64, binascii, re
 from collections import Counter
 from datetime import datetime,timezone,timedelta
 from pathlib import Path
+from random import uniform
 from fastapi import FastAPI, HTTPException, Depends, Header
 from pydantic import BaseModel, Field
-from config import TOKEN,KEY,MAX_CONCURRENT,MAX_QUEUE
-from gemini_api import Gemini,GeminiError
+from config import TOKEN,KEY,MAX_CONCURRENT,MAX_QUEUE,TIMEOUT
+from gemini_api import Gemini, GeminiError, GeminiUnavailable
 from memory import Memory
 app=FastAPI(title='BRIDGE CLI',version='1.0.0',description='개인용 로컬 AI 엔진 · 가상 데이터 전용')
 mem=Memory(); sem=asyncio.Semaphore(MAX_CONCURRENT); waiting=0
@@ -163,18 +165,57 @@ async def bridge(r:Request):
         if g.usage: mem.log(task,g.usage)
 
 
+logger = logging.getLogger("uvicorn.error")
+CLASSIFICATION_TIMEOUT = min(TIMEOUT, 90)
+CLASSIFICATION_THINKING = {
+    "gemini-2.5-flash": {"thinkingBudget": 0},
+    "gemini-3-flash-preview": {"thinkingLevel": "MINIMAL"},
+    "gemini-3.6-flash": {"thinkingLevel": "MINIMAL"},
+    "gemini-3.8-flash": {"thinkingLevel": "LOW"},
+}
+
+
 @app.post("/v1/web/generate", dependencies=[Depends(auth)])
-async def generate_for_web(payload: dict):
+async def generate_for_web(payload: dict, classify: bool = False):
     global waiting
     if waiting >= MAX_QUEUE:
-        raise HTTPException(status_code=429, detail='AI 요청 대기열이 가득 찼습니다.')
+        raise HTTPException(status_code=429, detail="AI 요청 대기열이 가득 찼습니다.")
     waiting += 1
+    stage = "요청 대기"
+    model = None
     try:
-        async with sem:
+        async with asyncio.timeout(CLASSIFICATION_TIMEOUT if classify else None) as deadline:
             gemini = Gemini()
-            model = await gemini.choose()
-            return await gemini.request("POST", f"/models/{model}:generateContent", payload)
+            for attempt in range(2):
+                stage = "요청 대기"
+                try:
+                    async with sem:
+                        stage = "모델 선택"
+                        model = await gemini.choose(prefer_lite=classify)
+                        if classify and model in CLASSIFICATION_THINKING:
+                            config = payload.get("generationConfig") or {}
+                            if isinstance(config, dict):
+                                config.setdefault("thinkingConfig", CLASSIFICATION_THINKING[model])
+                                payload["generationConfig"] = config
+                        stage = "응답 생성"
+                        return await gemini.request("POST", f"/models/{model}:generateContent", payload)
+                except GeminiUnavailable:
+                    if not classify or attempt:
+                        raise
+                    delay = uniform(1.0, 2.0)
+                    if asyncio.get_running_loop().time() + delay >= deadline.when():
+                        raise
+                    logger.info("Google API HTTP 503 (%s): 업무 분석 1회 재시도", stage)
+                    stage = "재시도 대기"
+                    await asyncio.sleep(delay)
+    except TimeoutError:
+        detail = f"{stage}, {model}" if model else stage
+        message = f"Gemini 업무 분석 시간 초과 ({CLASSIFICATION_TIMEOUT}초, {detail}). 잠시 후 다시 시도하세요."
+        logger.warning("%s", message)
+        raise HTTPException(status_code=502, detail={"source": "gemini", "message": message}) from None
     except GeminiError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from None
+        # GeminiError messages contain local diagnostics only.
+        logger.warning("Gemini 웹 요청 실패 (%s): %s", stage, error)
+        raise HTTPException(status_code=502, detail={"source": "gemini", "message": str(error)}) from None
     finally:
         waiting -= 1

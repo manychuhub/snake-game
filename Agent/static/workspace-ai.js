@@ -17,7 +17,8 @@
         notify_replacement_owners: "교체 담당자 알림", navigate_rack_ports: "랙·포트 화면 열기",
         check_switch_port_link: "포트 링크 상태 확인", query_hdd_stock: "HDD 재고 조회",
         request_hdd_release: "HDD 반출 요청", register_disk_wipe: "와이핑 작업 등록",
-        open_bmc_console: "BMC/IPMI 콘솔 승인", launch_bmc_console: "BMC/IPMI 콘솔 열기"
+        open_bmc_console: "BMC/IPMI 콘솔 승인", launch_bmc_console: "BMC/IPMI 콘솔 열기",
+        focus_icn10_model: "ICN10 가상 위치 보기"
     };
     const resultLabels = {executed: "실행됨", cancelled: "취소됨", target_changed: "대상 변경",
         redirected: "콘솔 이동", expired: "승인 만료", unavailable: "사용 불가"};
@@ -179,6 +180,11 @@
     }
 
     function renderAction(action) {
+        if (action?.name === "focus_icn10_model") {
+            for (const id of ["dcoDetail", "dcoMedia"]) if (byId(id).open) byId(id).close();
+            globalThis.icn10Viewer?.focus(action);
+            return;
+        }
         if (action?.name === "filter_work_logs") {
             showFilteredLogs(action.filter);
         }
@@ -199,6 +205,7 @@
 
     function afterExecution() {
         loadWorkLogs();
+        globalThis.icn10Viewer?.refresh();
         if (byId("tab-report").classList.contains("active")) refreshActivity();
     }
 
@@ -295,7 +302,7 @@
             if (response.type === "pending_confirmation") renderConfirmation(pending, response, provider, version);
             if (response.type === "action_executed") {
                 renderAction(response.action);
-                if (response.auditLog) afterExecution();
+                if (response.auditLog && response.action?.name !== "focus_icn10_model") afterExecution();
             }
         } catch (error) {
             if (version === modeVersion) pending.textContent = safeText(error.message || "AI 요청을 처리하지 못했습니다.");
@@ -379,12 +386,15 @@
         document.querySelector("#workLogFilters button")?.classList.add("active");
         loadWorkLogs(null);
         refreshActivity();
+        globalThis.icn10Viewer?.refresh(true);
     }
 
     globalThis.workspaceAi = {
         get logFilter() { return logFilter; },
         get isMock() { return transport === mock; },
         mockLogs: status => transport === mock ? mock.logs(status, logFilter) : null,
+        modelMockLogs: () => transport === mock ? mock.logs(null, null) : [],
+        sendFromModel: (input, log, context) => send(input, log, {...shiftType(), ...context}),
         setLogFilter,
         setLogs(logs) { renderedLogs = logs; refreshDetail(); },
         refreshActivity,

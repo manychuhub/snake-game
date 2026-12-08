@@ -44,6 +44,27 @@ def render_settings(environment):
     }
 
 
+def render_ca_file(source, destination, pem):
+    if not pem:
+        try:
+            pem = source.read_text(encoding='ascii')
+        except (OSError, UnicodeError):
+            raise RuntimeError('Upload the PostgreSQL CA to Render Secret Files or set SHIFT_BRIDGE_POSTGRES_CA_PEM.') from None
+    # Copy only public certificates into the unprivileged service's trust file.
+    blocks = re.findall(r'-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----', pem)
+    if not blocks:
+        raise RuntimeError('The PostgreSQL CA must contain a PEM certificate.')
+    certificates = '\n'.join(blocks) + '\n'
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=certificates)
+    except (ssl.SSLError, ValueError):
+        raise RuntimeError('Invalid PostgreSQL CA certificate in Render settings.') from None
+    with tempfile.NamedTemporaryFile(dir=destination, mode='w', encoding='ascii', delete=False) as output:
+        output.write(certificates)
+    os.chmod(output.name, 0o644)
+    return output.name
+
+
 def render_database(dsn, environment, directory, pem=''):
     """Give both service users a readable, validated public trust bundle."""
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -116,17 +137,12 @@ def main():
     web_env = {**shared, **web_settings, 'SHIFT_BRIDGE_WEB_HOST': '0.0.0.0',
                'SHIFT_BRIDGE_DB_PATH': str(data / 'web/shift_bridge.db'), 'SHIFT_BRIDGE_SEED_DEMO': '0',
                'SHIFT_BRIDGE_ENGINE_URL': engine_url}
-    ca_dir = None
     if on_render and web_database and engine_database:
+        # Parent owns the directory. Children can traverse it and read only public CAs.
         ca_dir = tempfile.TemporaryDirectory(prefix='shift-bridge-ca-')
-        # Only public certificates are readable. Children cannot list or change the directory.
         os.chmod(ca_dir.name, 0o711)
-        try:
-            web_database = render_database(web_database, environment, ca_dir.name, ca_pem)
-            engine_database = render_database(engine_database, environment, ca_dir.name, ca_pem)
-        except Exception:
-            ca_dir.cleanup()
-            raise
+        web_database = render_database(web_database, environment, ca_dir.name, ca_pem)
+        engine_database = render_database(engine_database, environment, ca_dir.name, ca_pem)
     if web_database:
         web_env['SHIFT_BRIDGE_DATABASE_URL'] = web_database
     if engine_database:
@@ -167,8 +183,6 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
-        if ca_dir is not None:
-            ca_dir.cleanup()
 
 
 if __name__ == '__main__':

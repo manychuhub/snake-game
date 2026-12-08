@@ -169,6 +169,9 @@ class PostgresMigrationTest(unittest.TestCase):
                 self.assertEqual(Memory().docs()[0]['text'], '저장')
                 with web_server(web, root / 'unavailable.db') as origin:
                     self.assertEqual(request(origin, '/api/logs')[0], 401)
+                    self.assertEqual(request(origin, '/api/icn10/model')[0], 401)
+                    status, viewer = request(origin, '/api/icn10/model', token=member)
+                    self.assertEqual((status, viewer['buildingId'], viewer['fictional']), (200, 'ICN10', True))
                     self.assertEqual(request(origin, '/api/logs', token=admin)[1]['logs'][0]['raw_text'], '관리자 기록')
                     self.assertEqual(request(origin, '/api/ai/confirm', token=admin, data=original_request),
                                      (200, original_response))

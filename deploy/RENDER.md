@@ -58,7 +58,11 @@ Render **Environment → Secret Files**에 데이터베이스 프로젝트에서
    PYTHONPATH=. python deploy/import_sqlite.py /private/shift-bridge-backup --apply
    ```
 
-4. 승인된 테스트 배포에서 Render Environment에 `SHIFT_BRIDGE_DATABASE_URL`과 `SHIFT_BRIDGE_ENGINE_DATABASE_URL`을 각각 제한된 역할의 연결 문자열로 설정합니다. CA 인증서 파일은 Render Secret File로 제공할 수 있습니다. 앱은 검증된 복원 표시가 없거나 웹 테이블의 RLS가 비활성 상태이면 시작에 실패합니다. SQLite 모드가 필요한 격리된 CI 검증에는 `SHIFT_BRIDGE_STORAGE_MODE=sqlite`를 사용합니다. [Render 환경 변수와 Secret Files](https://render.com/docs/configure-environment-variables)
+4. Supabase **Database Settings → SSL Configuration**에서 CA 인증서를 내려받습니다. Render에서 배포 대상 서비스의 **Environment → Secret Files**를 열고 `supabase-ca.crt`라는 이름으로 이 파일의 내용을 저장합니다. Docker 실행 시 파일의 경로는 `/etc/secrets/supabase-ca.crt`입니다. [Supabase SSL 설정](https://supabase.com/docs/guides/platform/ssl-enforcement) · [Render Docker Secret Files](https://render.com/docs/docker-secrets)
+
+   Render **Environment**에서 `SHIFT_BRIDGE_DATABASE_URL`과 `SHIFT_BRIDGE_ENGINE_DATABASE_URL`을 각각 해당 역할의 연결 문자열로 설정합니다. URI 형식이면 두 값에 `sslmode=verify-full&sslrootcert=/etc/secrets/supabase-ca.crt`를 쿼리 매개변수로 넣습니다. URL에 쿼리가 없으면 `?`, 다른 쿼리 항목을 유지하는 경우 `&`로 연결합니다. 기존 `sslmode`와 `sslrootcert` 항목은 교체합니다. 파일명을 다르게 붙였다면 두 값의 경로에도 같은 이름을 사용합니다.
+
+   `PostgreSQL SSL CA certificate file is missing or unreadable`이 표시되면 같은 Render 서비스에 Secret File이 저장돼 있는지, 두 연결 문자열의 `sslrootcert`가 그 파일의 런타임 경로와 일치하는지 확인합니다. 저장과 재배포 후 `/healthz`가 HTTP 200을 반환하는지 확인합니다. 앱은 검증된 복원 표시와 웹 테이블 RLS도 시작 시 확인합니다. SQLite를 사용하는 격리된 CI에서는 `SHIFT_BRIDGE_STORAGE_MODE=sqlite`를 설정합니다.
 
 5. 테스트 계정으로 로그인하고 A·B의 기본 장소와 작업 기록을 확인합니다. 서로의 행을 읽거나 수정할 수 없는지 확인한 후, 테스트 인스턴스 재시작을 거쳐 보고서와 설정을 다시 읽습니다. 운영 전환과 추가 관리자 생성은 이 검증과 승인 후에 진행합니다.
 
